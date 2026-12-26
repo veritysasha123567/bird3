@@ -9,6 +9,7 @@ class AudioEngine {
   private windFilter!: BiquadFilterNode;
   private noiseBuffer!: AudioBuffer;
   private timer = 0;
+  private humGain!: GainNode;
   private chord = 0;
   private volume = 0.7;
   private muted = false;
@@ -36,6 +37,15 @@ class AudioEngine {
     this.windGain.gain.value = 0;
     wind.connect(this.windFilter).connect(this.windGain).connect(this.master);
     wind.start();
+    const buzz = ctx.createOscillator(), buzzFilter = ctx.createBiquadFilter();
+    buzz.type = 'sawtooth';
+    buzz.frequency.value = 68;
+    buzzFilter.type = 'bandpass';
+    buzzFilter.frequency.value = 260;
+    this.humGain = ctx.createGain();
+    this.humGain.gain.value = 0;
+    buzz.connect(buzzFilter).connect(this.humGain).connect(this.master);
+    buzz.start();
     this.apply();
     this.playChord();
     this.timer = window.setInterval(() => this.playChord(), 4000);
@@ -56,6 +66,10 @@ class AudioEngine {
     const t = this.ctx.currentTime;
     this.windGain.gain.setTargetAtTime(0.015 + speed01 * speed01 * 0.28, t, 0.15);
     this.windFilter.frequency.setTargetAtTime(280 + speed01 * 1300, t, 0.2);
+  }
+
+  hum(level: number) {
+    if (this.ctx) this.humGain.gain.setTargetAtTime(level * 0.16, this.ctx.currentTime, 0.08);
   }
 
   private tone(freq: number, dur: number, vol: number, type: OscillatorType, delay = 0, slideTo?: number, bus?: AudioNode) {

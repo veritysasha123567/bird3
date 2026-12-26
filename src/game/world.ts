@@ -48,11 +48,12 @@ export function terrainHeight(x: number, z: number): number {
   return h;
 }
 
-export type Zone = 'forest' | 'canyon' | 'lake' | 'sunset' | 'meadow';
+export type Zone = 'forest' | 'canyon' | 'lake' | 'sunset' | 'meadow' | 'grove';
 export const ZONE_NAMES: Record<Zone, string> = {
-  forest: 'Шепчущий лес', canyon: 'Медный каньон', lake: 'Зеркальное озеро', sunset: 'Закатные холмы', meadow: 'Луга',
+  forest: 'Шепчущий лес', canyon: 'Медный каньон', lake: 'Зеркальное озеро', sunset: 'Закатные холмы', meadow: 'Цветущий луг', grove: 'Роща светлячков',
 };
 export function zoneAt(x: number, z: number): Zone {
+  if (Math.hypot(x + 90, z - 195) < 75) return 'grove';
   if (x > 160) return 'canyon';
   if (x < -150) return 'sunset';
   if (z < -100) return 'forest';
@@ -118,9 +119,34 @@ export const PERCHES: Perch[] = [
   ...[[0, 190], [-90, -130], [224, 40], [-250, 90]].map(([x, z]) => ({ x, z, y: terrainHeight(x, z) + 9 })),
 ];
 
-export type ColliderKind = 'tree' | 'rock' | 'house' | 'island';
-/** Vertical capsule-like cylinder. */
-export interface Collider { x: number; z: number; r: number; y0: number; y1: number; kind: ColliderKind }
+/** hazard and solid hurt on a fast impact, soft never does, perches are safe landing spots. */
+export type ColliderKind = 'solid' | 'soft' | 'perch' | 'hazard';
+/** Vertical cylinder. `island` tops can be stood on. */
+export interface Collider { x: number; z: number; r: number; y0: number; y1: number; kind: ColliderKind; island?: boolean; perch?: number }
+
+/** Dead trees with sharp branches. */
+export const SNAGS: Perch[] = [[196, -60], [250, 20], [205, 95], [-120, -60], [95, 175], [-200, 150]]
+  .map(([x, z]) => ({ x, z, y: terrainHeight(x, z) }));
+
+export interface Flower { x: number; y: number; z: number }
+export const FLOWERS: Flower[] = (() => {
+  const rand = rng(53);
+  const out: Flower[] = [];
+  const clusters = [[0, 130], [-55, 100], [60, 105], [-105, 20], [105, -30], [-60, -95], [120, 120], [-180, 110], [-90, 195]];
+  for (const [cx, cz] of clusters) {
+    let placed = 0;
+    for (let tries = 0; placed < 4 && tries < 60; tries++) {
+      const x = cx + (rand() - 0.5) * 24, z = cz + (rand() - 0.5) * 24, h = terrainHeight(x, z);
+      if (h < 1.5 || h > 34 || out.some((f) => Math.hypot(f.x - x, f.z - z) < 5)) continue;
+      out.push({ x, z, y: h + 3.2 });
+      placed++;
+    }
+  }
+  return out;
+})();
+
+/** Night grove with fireflies. */
+export const GROVE = { x: -90, z: 195, r: 75 };
 
 const CELL = 24;
 const grid = new Map<string, Collider[]>();
@@ -132,15 +158,17 @@ function addCollider(c: Collider) {
       if (list) list.push(c); else grid.set(k, [c]);
     }
 }
+PERCHES.forEach((p, perch) => addCollider({ x: p.x, z: p.z, r: 1.8, y0: p.y - 1.2, y1: p.y + 0.8, kind: 'perch', perch }));
 for (const t of TREES) {
-  addCollider({ x: t.x, z: t.z, r: 0.5 * t.s, y0: t.y, y1: t.y + 3 * t.s, kind: 'tree' });
-  addCollider({ x: t.x, z: t.z, r: (t.kind === 'pine' ? 1.6 : 2.4) * t.s, y0: t.y + 3 * t.s, y1: t.y + 8 * t.s, kind: 'tree' });
+  addCollider({ x: t.x, z: t.z, r: 0.5 * t.s, y0: t.y, y1: t.y + 3 * t.s, kind: 'hazard' });
+  addCollider({ x: t.x, z: t.z, r: (t.kind === 'pine' ? 1.6 : 2.4) * t.s, y0: t.y + 3 * t.s, y1: t.y + 8 * t.s, kind: 'soft' });
 }
-for (const r of ROCKS) addCollider({ x: r.x, z: r.z, r: r.r * 0.85, y0: r.y - r.r, y1: r.y + r.r * 0.8, kind: 'rock' });
-for (const h of HOUSES) addCollider({ x: h.x, z: h.z, r: 3.6, y0: h.y, y1: h.y + 7, kind: 'house' });
+for (const s of SNAGS) addCollider({ x: s.x, z: s.z, r: 1.4, y0: s.y, y1: s.y + 11, kind: 'hazard' });
+for (const r of ROCKS) addCollider({ x: r.x, z: r.z, r: r.r * 0.85, y0: r.y - r.r, y1: r.y + r.r * 0.8, kind: 'hazard' });
+for (const h of HOUSES) addCollider({ x: h.x, z: h.z, r: 3.6, y0: h.y, y1: h.y + 7, kind: 'solid' });
 for (const i of ISLANDS) {
-  addCollider({ x: i.x, z: i.z, r: i.r, y0: i.y - 4, y1: i.y, kind: 'island' });
-  addCollider({ x: i.x, z: i.z, r: i.r * 0.45, y0: i.y - 14, y1: i.y - 4, kind: 'island' });
+  addCollider({ x: i.x, z: i.z, r: i.r, y0: i.y - 4, y1: i.y, kind: 'solid', island: true });
+  addCollider({ x: i.x, z: i.z, r: i.r * 0.45, y0: i.y - 14, y1: i.y - 4, kind: 'solid', island: true });
 }
 
 export function collide(x: number, y: number, z: number, radius: number): Collider | null {

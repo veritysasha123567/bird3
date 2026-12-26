@@ -57,7 +57,7 @@ export const useGame = create<State>((set, get) => {
       runtime.game = new Game(mode, save.bird, effectiveStats(save.bird, save.upgrades));
       set({ screen: 'playing', mode, runId: runId + 1, result: null, popups: [], toast: { id: uid++, text: MODES[mode].brief } });
     },
-    pause() { if (get().screen === 'playing') { resetInput(); audio.wind(0); set({ screen: 'paused' }); } },
+    pause() { if (get().screen === 'playing') { resetInput(); audio.wind(0); audio.hum(0); set({ screen: 'paused' }); } },
     resume() { if (get().screen === 'paused') { audio.unlock(); resetInput(); set({ screen: 'playing' }); } },
     quit() {
       // Open-ended modes keep what was earned even when left from the pause menu.
@@ -66,9 +66,10 @@ export const useGame = create<State>((set, get) => {
         bank({ won: false, reason: '', score: Math.round(g.score), mode: g.mode });
       runtime.game = null;
       audio.wind(0);
+      audio.hum(0);
       set({ screen: 'menu', result: null, popups: [], toast: null });
     },
-    end(result) { bank(result); audio.wind(0); resetInput(); set({ screen: 'over', result }); },
+    end(result) { bank(result); audio.wind(0); audio.hum(0); resetInput(); set({ screen: 'over', result }); },
     setSettings(patch) {
       const save = { ...get().save, settings: { ...get().save.settings, ...patch } };
       audio.configure(save.settings.volume, save.settings.muted, save.settings.music);

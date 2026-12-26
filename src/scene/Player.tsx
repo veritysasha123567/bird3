@@ -7,7 +7,7 @@ import { BIRDS } from '@/game/birds';
 import { input, readFlightInput } from '@/game/input';
 import { clamp, damp } from '@/game/physics';
 import { runtime, useGame } from '@/game/store';
-import { floorAt, smoothstep } from '@/game/world';
+import { floorAt, GROVE, smoothstep } from '@/game/world';
 import { playerSkin } from './Actors';
 import { BirdModel, Pose } from './BirdModel';
 
@@ -39,6 +39,7 @@ export function Player() {
   const acc = useRef(0);
   const shake = useRef(0);
   const sunsetMix = useRef(0);
+  const groveMix = useRef(0);
   const trailTimer = useRef(0);
   const particles = useRef<Particle[]>(Array.from({ length: POOL }, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, gravity: 0 })));
   const cursor = useRef(0);
@@ -124,10 +125,13 @@ export function Player() {
     }
     pose.current.flap = g ? s!.flapAnim : Math.sin(performance.now() / 700) > 0.2 ? 1 : 0;
     pose.current.dive = g?.diving ? 1 : 0;
-    pose.current.rest = g && (g.perch >= 0 || g.grounded) ? 1 : 0;
+    pose.current.rest = g?.resting() ? 1 : 0;
+    if (def.stats.hover && !g?.resting()) pose.current.flap = 1;
+    audio.hum(playing && def.stats.hover && !g?.resting() ? (s?.hovering ? 1 : 0.55) : 0);
 
     const floor = floorAt(x, y, z);
     if (blob.current) {
+      blob.current.visible = quality === 'low'; // higher presets cast a real shadow; two would disagree
       const h = y - floor;
       blob.current.position.set(x, floor + 0.25, z);
       blob.current.scale.setScalar(def.scale * (1 + h * 0.03));
@@ -138,7 +142,7 @@ export function Player() {
     if (playing && g && s) {
       audio.wind(clamp(s.speed / g.stats.maxSpeed, 0, 1));
       trailTimer.current -= dt;
-      if ((speed01 > 0.2 || g.diving) && !g.grounded && g.perch < 0 && trailTimer.current <= 0) {
+      if ((speed01 > 0.2 || g.diving) && !g.resting() && trailTimer.current <= 0) {
         trailTimer.current = 0.03;
         const c = Math.cos(yaw), sn = Math.sin(yaw), half = def.wingSpan * def.scale;
         for (const side of [-half, half]) emit(x + c * side, y, z - sn * side, '#ffffff', 1, 0.4, 0.14, 0);
@@ -175,17 +179,21 @@ export function Player() {
     const base = night ? SKY.night : SKY.day, k = sunsetMix.current;
     skyMaterial.uniforms.top.value.copy(tmp.a.set(base.top).lerp(tmp.b.set(SKY.sunset.top), k));
     skyMaterial.uniforms.bottom.value.copy(tmp.a.set(base.bottom).lerp(tmp.b.set(SKY.sunset.bottom), k));
-    skyMaterial.uniforms.night.value = night ? 1 : 0;
+    groveMix.current = damp(groveMix.current, night ? 0 : 1 - smoothstep(GROVE.r * 0.7, GROVE.r * 1.5, Math.hypot(x - GROVE.x, z - GROVE.z)), 1.5, dt);
+    const dusk = groveMix.current;
+    skyMaterial.uniforms.top.value.lerp(tmp.b.set(SKY.night.top), dusk);
+    skyMaterial.uniforms.bottom.value.lerp(tmp.b.set(SKY.night.bottom), dusk);
+    skyMaterial.uniforms.night.value = night ? 1 : dusk;
     scene.fog?.color.copy(skyMaterial.uniforms.bottom.value);
     sky.current?.position.copy(camera.position);
     if (sun.current) {
-      sun.current.color.set(base.sun).lerp(tmp.b.set(SKY.sunset.sun), k);
-      sun.current.intensity = base.intensity;
+      sun.current.color.set(base.sun).lerp(tmp.b.set(SKY.sunset.sun), k).lerp(tmp.b.set(SKY.night.sun), dusk);
+      sun.current.intensity = base.intensity + (SKY.night.intensity - base.intensity) * dusk;
       sun.current.position.set(x - 45, Math.max(y, 30) + 60, z - 30);
       sun.current.target.position.set(x, Math.max(floor, y - 30), z);
       sun.current.target.updateMatrixWorld();
     }
-    if (hemi.current) hemi.current.intensity = night ? 1.1 : 1.25;
+    if (hemi.current) hemi.current.intensity = night ? 1.1 : 1.25 - dusk * 0.65;
 
     const mesh = particlesRef.current;
     if (mesh && st.screen !== 'paused') {
@@ -215,7 +223,7 @@ export function Player() {
         shadow-camera-left={-55} shadow-camera-right={55} shadow-camera-top={55} shadow-camera-bottom={-55} shadow-camera-far={220}
       />
       <group ref={body}>
-        <BirdModel skin={playerSkin()} span={def.wingSpan} pose={pose} owl={bird === 'owl'} />
+        <BirdModel skin={playerSkin()} span={def.wingSpan} pose={pose} species={bird} />
       </group>
       <mesh ref={blob} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[1.3, 16]} /><meshBasicMaterial color="#000" transparent depthWrite={false} />

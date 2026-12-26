@@ -5,16 +5,22 @@ import * as THREE from 'three';
 import type { Quality } from '@/game/save';
 import { BIRDS } from '@/game/birds';
 import { runtime, useGame } from '@/game/store';
+import { addSway, Scenery } from './Scenery';
 import {
   balloonPosition, BALLOON_COUNT, CLOUD_TRAPS, HOUSES, ISLANDS, PERCHES, rng, ROCKS, terrainHeight, TREES, zoneAt,
 } from '@/game/world';
 
 type Place = (o: THREE.Object3D, i: number) => void;
 
-function Instances({ count, place, color, geometry, cast = false, flat = true, glow = 0 }: {
-  count: number; place: Place; color: (i: number) => string; geometry: THREE.BufferGeometry; cast?: boolean; flat?: boolean; glow?: number;
+function Instances({ count, place, color, geometry, cast = false, flat = true, glow = 0, sway = false }: {
+  count: number; place: Place; color: (i: number) => string; geometry: THREE.BufferGeometry; cast?: boolean; flat?: boolean; glow?: number; sway?: boolean;
 }) {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const material = useMemo(() => {
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.75, flatShading: flat, emissive: '#8fa9c9', emissiveIntensity: glow });
+    if (sway) addSway(m);
+    return m;
+  }, [flat, glow, sway]);
   useLayoutEffect(() => {
     const mesh = ref.current;
     if (!mesh) return;
@@ -29,11 +35,9 @@ function Instances({ count, place, color, geometry, cast = false, flat = true, g
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-  }, [count, place, color]);
+  }, [count, place, color, geometry, material]);
   return (
-    <instancedMesh key={count} ref={ref} args={[geometry, undefined, count]} castShadow={cast}>
-      <meshStandardMaterial roughness={0.9} flatShading={flat} emissive="#8fa9c9" emissiveIntensity={glow} />
-    </instancedMesh>
+    <instancedMesh key={count} ref={ref} args={[geometry, material, count]} castShadow={cast} />
   );
 }
 
@@ -64,17 +68,6 @@ function Terrain() {
   return (
     <mesh geometry={geometry} receiveShadow>
       <meshStandardMaterial vertexColors flatShading roughness={1} />
-    </mesh>
-  );
-}
-
-function Water() {
-  const ref = useRef<THREE.Mesh>(null);
-  useFrame(({ clock }) => { if (ref.current) ref.current.position.y = Math.sin(clock.elapsedTime * 0.8) * 0.12; });
-  return (
-    <mesh ref={ref} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-      <planeGeometry args={[1000, 1000]} />
-      <meshStandardMaterial color="#2f9fc4" transparent opacity={0.82} roughness={0.15} metalness={0.35} />
     </mesh>
   );
 }
@@ -141,8 +134,8 @@ function GroundCover({ quality }: { quality: Quality }) {
   }, [grassCount]);
   return (
     <group>
-      <Instances count={d.grass.length} place={d.placeGrass} color={d.grassColor} geometry={d.blade} />
-      <Instances count={d.flowers.length} place={d.placeFlower} color={d.flowerColor} geometry={d.bloom} />
+      <Instances count={d.grass.length} place={d.placeGrass} color={d.grassColor} geometry={d.blade} sway />
+      <Instances count={d.flowers.length} place={d.placeFlower} color={d.flowerColor} geometry={d.bloom} sway />
       <Instances count={ROCKS.length} place={d.placeRock} color={d.rockColor} geometry={d.rock} />
     </group>
   );
@@ -223,6 +216,7 @@ function Hazards() {
         {Array.from({ length: BALLOON_COUNT }, (_, i) => (
           <group key={i}>
             <mesh scale={[5, 6, 5]} castShadow><icosahedronGeometry args={[1, 2]} /><meshStandardMaterial color={['#ff6b5e', '#ffc145', '#8e7dff', '#2ec4b6'][i]} flatShading /></mesh>
+            <mesh position={[0, 5.9, 0]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[1.7, 0.25, 6, 20]} /><meshStandardMaterial color="#fff3c4" emissive="#ffd666" emissiveIntensity={0.7} /></mesh>
             <mesh position={[0, -8.2, 0]}><boxGeometry args={[2, 1.5, 2]} /><meshStandardMaterial color="#7a5335" /></mesh>
             <mesh position={[0, -6.5, 0]}><cylinderGeometry args={[1.6, 0.9, 2, 4, 1, true]} /><meshBasicMaterial color="#4a3a2a" wireframe /></mesh>
           </group>
@@ -297,7 +291,7 @@ export function Environment({ quality }: { quality: Quality }) {
   return (
     <group>
       <Terrain />
-      <Water />
+      <Scenery quality={quality} />
       <Forest cast={quality === 'high'} />
       <GroundCover quality={quality} />
       <Structures />

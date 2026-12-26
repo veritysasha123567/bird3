@@ -3,9 +3,12 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useRef, useState } from 'react';
 import { MODES } from '@/game/modes';
 import { runtime, useGame } from '@/game/store';
-import { LAKE, PERCHES, ZONE_NAMES } from '@/game/world';
+import { FLOWERS, LAKE, PERCHES, ZONE_NAMES } from '@/game/world';
+
+const FLIGHT: Record<string, string> = { flap: 'Взмах', glide: 'Планирование', dive: 'Пикирование', stall: 'Сваливание!', hover: 'Зависание', rest: 'Отдых' };
 
 interface Snapshot {
+  flight: string;
   stamina: number; staminaMax: number; health: number; hunger: number; speed: number; height: number;
   score: number; progress: number; timeLeft: number; zone: string; bearing: number | null; distance: number; hint: string; heading: number;
 }
@@ -27,6 +30,7 @@ function drawMap(ctx: CanvasRenderingContext2D) {
     ctx.fill();
   };
   dot(LAKE.x, LAKE.z, LAKE.r * k, 'rgba(70,180,230,.55)');
+  FLOWERS.forEach((f, i) => { if (g.nectar[i] <= 0) dot(f.x, f.z, 2, '#ff8fd8'); });
   for (const p of PERCHES) dot(p.x, p.z, 3, '#d9b36c');
   for (const i of g.items) if (i.alive) dot(i.x, i.z, i.kind === 'key' || i.kind === 'letter' ? 3.5 : 1.8, '#ffe27a');
   const ring = g.rings[g.nextRing];
@@ -51,8 +55,9 @@ function sample(): Snapshot | null {
     distance = Math.hypot(t.x - g.s.x, t.y - g.s.y, t.z - g.s.z);
   }
   const foeClose = g.foe.active && Math.hypot(g.foe.x - g.s.x, g.foe.y - g.s.y, g.foe.z - g.s.z) < 11;
-  const hint = foeClose ? 'E — атаковать' : g.perch >= 0 || g.grounded ? 'Space — взлететь' : g.nearestPerch() >= 0 ? 'E — сесть в гнездо' : g.s.stamina < g.stats.flapCost ? 'Нет сил: планируй или сядь' : '';
+  const hint = foeClose ? 'E — атаковать' : g.resting() ? 'Space — взлететь' : g.nearestPerch() >= 0 ? 'E — сесть в гнездо' : g.s.stamina < g.stats.flapCost ? 'Нет сил: планируй или сядь' : '';
   return {
+    flight: g.flightMode(),
     stamina: g.s.stamina, staminaMax: g.stats.stamina, health: g.health, hunger: g.hunger, speed: g.s.speed, height: g.s.y,
     score: g.score, progress: g.progress, timeLeft: g.timeLeft, zone: ZONE_NAMES[g.zone()], bearing, distance, hint,
     heading: ((-g.s.yaw * 180) / Math.PI % 360 + 360) % 360,
@@ -105,6 +110,7 @@ export function Hud() {
         <Bar label="Силы" value={snap.stamina / snap.staminaMax} color="bg-emerald-300" />
         {mode === 'survival' && <Bar label="Сытость" value={snap.hunger / 100} color="bg-amber-300" />}
         <div className="flex justify-between pt-1 text-sm tabular-nums"><span>{Math.round(snap.speed * 3.6)} км/ч</span><span>↕ {Math.round(snap.height)} м</span></div>
+        <div className={`rounded-lg py-1 text-center text-xs font-semibold uppercase tracking-widest ${snap.flight === 'stall' ? 'bg-rose-500/80' : 'bg-white/10'}`}>{FLIGHT[snap.flight]}</div>
       </div>
 
       <div className="absolute left-1/2 top-3 hidden -translate-x-1/2 flex-col items-center gap-2 md:flex">

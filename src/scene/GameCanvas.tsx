@@ -18,7 +18,7 @@ export default function GameCanvas() {
       key={quality === 'low' ? 'no-aa' : 'aa'}
       shadows={quality !== 'low'}
       dpr={Math.min(DPR[quality], typeof window === 'undefined' ? 1 : window.devicePixelRatio) * scale}
-      gl={{ antialias: quality !== 'low', powerPreference: 'high-performance' }}
+      gl={{ antialias: quality !== 'low', powerPreference: 'high-performance', toneMappingExposure: 1.08 }}
       camera={{ fov: 62, near: 0.5, far: 1200, position: [0, 50, 165] }}
     >
       <fog attach="fog" args={['#cdeaff', 90, quality === 'low' ? 340 : 520]} />

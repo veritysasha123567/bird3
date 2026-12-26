@@ -9,6 +9,7 @@ function Hold({ label, className, set }: { label: string; className: string; set
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); set(true); }}
       onPointerUp={() => set(false)}
       onPointerCancel={() => set(false)}
+      onLostPointerCapture={() => set(false)}
     >
       {label}
     </button>

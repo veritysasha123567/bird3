@@ -17,6 +17,7 @@ export default function Page() {
   return (
     <main className="fixed inset-0 select-none overflow-hidden">
       <GameCanvas />
+      <div className="grade" />
       <Controller />
       {(screen === 'playing' || screen === 'paused') && <Hud key={runId} />}
       {screen === 'playing' && <TouchControls />}

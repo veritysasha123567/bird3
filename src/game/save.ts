@@ -10,7 +10,7 @@ export interface SaveData {
 const KEY = 'bird-game-3:save';
 
 export const defaultSave = (): SaveData => ({
-  version: 1, xp: 0, coins: 0, bird: 'sparrow', skins: { sparrow: 0, falcon: 0, eagle: 0, owl: 0 },
+  version: 1, xp: 0, coins: 0, bird: 'sparrow', skins: { sparrow: 0, falcon: 0, eagle: 0, owl: 0, hummingbird: 0 },
   upgrades: { stamina: 0, speed: 0, agility: 0 }, completed: [], best: {},
   settings: { volume: 0.7, music: true, muted: false, quality: 'medium', sensitivity: 1, invertY: false },
 });

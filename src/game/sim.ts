@@ -1,9 +1,9 @@
 /** Game rules. Mutable and framework-free: the scene reads it every frame, the HUD samples it. */
 import { BirdId, BirdStats, BIRDS } from './birds';
 import { MODES, ModeId } from './modes';
-import { clamp, damp, FlightInput, FlightState, forward, stepFlight } from './physics';
+import { clamp, damp, FlightInput, FlightState, forward, stallSpeed, stepFlight } from './physics';
 import {
-  balloonPosition, BALLOON_COUNT, CEILING, CLOUD_TRAPS, collide, floorAt, ISLANDS, LAKE, PERCHES,
+  balloonPosition, BALLOON_COUNT, CEILING, Collider, CLOUD_TRAPS, collide, floorAt, FLOWERS, ISLANDS, LAKE, PERCHES,
   rng, terrainHeight, WATER_LEVEL, WORLD_RADIUS, zoneAt,
 } from './world';
 import type { Sfx } from './audio';
@@ -19,6 +19,7 @@ export type GameEvent =
   | { type: 'popup'; x: number; y: number; z: number; text: string }
   | { type: 'toast'; text: string }
   | { type: 'shake'; amount: number };
+export type FlightMode = 'flap' | 'glide' | 'dive' | 'stall' | 'hover' | 'rest';
 export interface Result { won: boolean; reason: string; score: number; mode: ModeId }
 
 const ITEM_SCORE: Record<ItemKind, number> = { seed: 10, worm: 20, fish: 35, shiny: 50, letter: 40, key: 100 };
@@ -57,6 +58,10 @@ export class Game {
   time = 0;
   timeLeft: number;
   perch = -1;
+  /** Balloon being ridden, -1 if none. */
+  balloon = -1;
+  /** Seconds until each flower has nectar again. */
+  nectar = FLOWERS.map(() => 0);
   grounded = false;
   diving = false;
   invulnerable = 2;
@@ -72,13 +77,15 @@ export class Game {
   private rand = rng(Date.now() & 0xffff);
   private attackCooldown = 0;
   private flapHeld = false;
+  private balloonTop = true;
+  private landCooldown = 0;
 
   constructor(mode: ModeId, bird: BirdId, stats: BirdStats) {
     this.mode = mode;
     this.bird = bird;
     this.stats = stats;
     this.night = BIRDS[bird].night;
-    this.s = { x: 0, y: 45, z: 150, yaw: 0, pitch: 0, roll: 0, speed: stats.cruise, lift: 0, stamina: stats.stamina, flapCooldown: 0, flapAnim: 0 };
+    this.s = { x: 0, y: 45, z: 150, yaw: 0, pitch: 0, roll: 0, speed: stats.cruise, lift: 0, stamina: stats.stamina, flapCooldown: 0, flapAnim: 0, flapHold: 0, stalled: false, hovering: false };
     this.prev = { ...this.s };
     this.timeLeft = MODES[mode].time;
     this.setup();
@@ -128,6 +135,17 @@ export class Game {
   }
 
   private emit(e: GameEvent) { this.events.push(e); }
+  flightMode(): FlightMode {
+    const s = this.s;
+    if (this.resting()) return 'rest';
+    if (s.hovering) return 'hover';
+    if (this.diving) return 'dive';
+    if (s.flapAnim > 0) return 'flap';
+    return s.stalled || s.speed < stallSpeed(this.stats) ? 'stall' : 'glide';
+  }
+
+  resting() { return this.perch >= 0 || this.grounded || this.balloon >= 0; }
+
   private burst(color: string, count: number, spread = 7) {
     this.emit({ type: 'burst', x: this.s.x, y: this.s.y, z: this.s.z, color, count, spread });
   }
@@ -143,11 +161,69 @@ export class Game {
   private hurt(amount: number, color: string) {
     if (this.invulnerable > 0) return;
     this.health -= amount;
-    this.invulnerable = 1.4;
+    this.invulnerable = 1.8;
     this.emit({ type: 'sfx', sfx: 'hit' });
     this.emit({ type: 'shake', amount: 1 });
     this.burst(color, 26, 9);
-    if (this.health <= 0) this.finish(false, 'Птица выбилась из сил после удара');
+    if (this.health > 0) return;
+    if (this.mode === 'free') this.respawn();
+    else this.finish(false, 'Птица выбилась из сил после удара');
+  }
+
+  private respawn() {
+    let best = 0;
+    PERCHES.forEach((p, i) => {
+      if (Math.hypot(p.x - this.s.x, p.z - this.s.z) < Math.hypot(PERCHES[best].x - this.s.x, PERCHES[best].z - this.s.z)) best = i;
+    });
+    this.health = 100;
+    this.invulnerable = 3;
+    this.settle(best);
+    this.s.stamina = this.stats.stamina;
+    this.prev = { ...this.s };
+    this.emit({ type: 'toast', text: 'Передышка в ближайшем гнезде' });
+  }
+
+  private settle(p: number) {
+    this.perch = p;
+    this.balloon = -1;
+    this.grounded = false;
+    Object.assign(this.s, { x: PERCHES[p].x, y: PERCHES[p].y, z: PERCHES[p].z, pitch: 0, roll: 0, speed: 0, lift: 0, stalled: false, hovering: false, flapHold: 0 });
+  }
+
+  private landOnPerch(p: number) {
+    this.settle(p);
+    this.emit({ type: 'sfx', sfx: 'perch' });
+    this.burst('#8fbf5a', 18, 4);
+    this.emit({ type: 'toast', text: 'Отдых в гнезде. Space — взлёт' });
+  }
+
+  private landOnBalloon(i: number) {
+    if (this.balloon >= 0) return;
+    this.balloon = i;
+    this.balloonTop = this.s.y >= balloonPosition(i, this.time).y - 4;
+    this.perch = -1;
+    this.grounded = false;
+    Object.assign(this.s, { speed: 0, lift: 0, stalled: false, hovering: false });
+    this.emit({ type: 'sfx', sfx: 'perch' });
+    this.burst('#ffe9a8', 12, 3);
+    this.emit({ type: 'toast', text: this.balloonTop ? 'Мягкая посадка на шар. Space — взлёт' : 'Отдых на корзине. Space — взлёт' });
+  }
+
+  private sip(reach: number) {
+    for (let i = 0; i < FLOWERS.length; i++) {
+      const f = FLOWERS[i];
+      if (this.nectar[i] > 0 || Math.hypot(f.x - this.s.x, f.y - this.s.y, f.z - this.s.z) > reach) continue;
+      this.nectar[i] = 25;
+      const pts = this.stats.hover ? 30 : 15;
+      this.score += pts;
+      this.hunger = Math.min(100, this.hunger + 14);
+      this.emit({ type: 'sfx', sfx: 'pickup' });
+      this.emit({ type: 'burst', x: f.x, y: f.y, z: f.z, color: '#ffd6f2', count: 18, spread: 5 });
+      this.emit({ type: 'popup', x: f.x, y: f.y + 1, z: f.z, text: `Нектар +${pts}` });
+      if (this.mode === 'nectar' && ++this.progress >= MODES.nectar.goal) this.finish(true, 'Нектар собран');
+      return true;
+    }
+    return false;
   }
 
   /** Point the HUD compass and minimap at. */
@@ -157,10 +233,18 @@ export class Game {
       if (this.carrying) return PERCHES[this.deliverTo];
       return this.items.find((i) => i.kind === 'letter' && i.alive) ?? null;
     }
-    if (this.foe.active) return this.foe;
+    if (this.foe.active && this.mode !== 'survival') return this.foe;
+    if (this.mode === 'nectar') {
+      let near: { x: number; y: number; z: number } | null = null, d = Infinity;
+      FLOWERS.forEach((f, i) => {
+        const df = Math.hypot(f.x - this.s.x, f.z - this.s.z);
+        if (this.nectar[i] <= 0 && df < d) { d = df; near = f; }
+      });
+      return near;
+    }
     let best: Item | null = null, bd = Infinity;
     for (const i of this.items) {
-      if (!i.alive) continue;
+      if (!i.alive || (this.mode === 'survival' && !ITEM_FOOD[i.kind])) continue;
       const d = (i.x - this.s.x) ** 2 + (i.z - this.s.z) ** 2;
       if (d < bd) { bd = d; best = i; }
     }
@@ -188,13 +272,14 @@ export class Game {
       }
       return;
     }
+    if (this.sip(6)) return;
+    for (let i = 0; i < BALLOON_COUNT; i++) {
+      const q = balloonPosition(i, this.time);
+      if (Math.hypot(q.x - this.s.x, q.y - this.s.y, q.z - this.s.z) < 12) { this.landOnBalloon(i); return; }
+    }
     const p = this.nearestPerch();
     if (p >= 0) {
-      this.perch = p;
-      Object.assign(this.s, { x: PERCHES[p].x, y: PERCHES[p].y, z: PERCHES[p].z, pitch: 0, roll: 0, speed: 0, lift: 0 });
-      this.emit({ type: 'sfx', sfx: 'perch' });
-      this.burst('#8fbf5a', 18, 4);
-      this.emit({ type: 'toast', text: 'Отдых в гнезде. Space — взлёт' });
+      this.landOnPerch(p);
       return;
     }
     this.emit({ type: 'sfx', sfx: 'cry' });
@@ -238,19 +323,38 @@ export class Game {
     if (interact) this.interact();
     if (this.mode === 'free') this.health = Math.min(100, this.health + 1.5 * dt);
 
-    if (this.perch >= 0 || this.grounded) {
+    this.landCooldown = Math.max(0, this.landCooldown - dt);
+    if (this.resting()) {
       this.diving = false;
-      s.stamina = Math.min(b.stamina, s.stamina + (this.perch >= 0 ? 40 : 18) * dt);
-      if (this.perch >= 0) this.health = Math.min(100, this.health + 8 * dt);
+      const safe = this.perch >= 0 || this.balloon >= 0;
+      s.stamina = Math.min(b.stamina, s.stamina + (safe ? 40 : 18) * dt);
+      if (this.balloon >= 0) {
+        const q = balloonPosition(this.balloon, this.time);
+        s.x = damp(s.x, q.x, 6, dt);
+        s.y = damp(s.y, q.y + (this.balloonTop ? 6 + b.radius * 0.6 : -6.9), 6, dt);
+        s.z = damp(s.z, q.z + (this.balloonTop ? 0 : 1.4), 6, dt);
+        s.pitch = damp(s.pitch, 0, 8, dt);
+        s.roll = damp(s.roll, 0, 8, dt);
+      }
+      if (safe) this.health = Math.min(100, this.health + 8 * dt);
       s.yaw += raw.turn * b.turn * dt;
       s.flapAnim = 0;
       if (flapPressed && s.stamina >= b.flapCost) {
+        if (this.balloon >= 0) {
+          this.landCooldown = 1.5;
+          if (!this.balloonTop) s.z += 2;
+          this.balloon = -1;
+        }
+        s.stamina -= b.flapCost;
+        s.stalled = false;
         this.perch = -1;
         this.grounded = false;
         s.speed = b.cruise * 0.8;
         s.lift = b.flapLift * 1.25;
         s.y += 0.6;
-        s.flapCooldown = 0;
+        s.flapCooldown = s.flapAnim = 0.34;
+        s.flapHold = 0;
+        this.landCooldown = 1.5;
         this.emit({ type: 'sfx', sfx: 'flap' });
         this.burst('#d8c79a', 14, 4);
       }
@@ -263,6 +367,12 @@ export class Game {
     }
 
     this.collect((this.night ? 4.2 : 3.2) + b.radius);
+    for (let i = 0; i < FLOWERS.length; i++) {
+      this.nectar[i] = Math.max(0, this.nectar[i] - dt);
+      const f = FLOWERS[i];
+      if (b.hover && Math.hypot(f.x - s.x, f.y - s.y, f.z - s.z) < 4.5) s.stamina = Math.min(b.stamina, s.stamina + 38 * dt);
+    }
+    this.sip(b.hover ? 3 : 3.8);
     for (const it of this.items) if (!it.alive && it.respawn < 1e8 && (it.respawn -= dt) <= 0) it.alive = true;
     this.updateRings();
     this.updateDelivery();
@@ -305,43 +415,36 @@ export class Game {
       const fall = (this.prev.y - s.y) / dt;
       const wall = floor - floorAt(this.prev.x, this.prev.y, this.prev.z) > 2.5;
       if (water) {
-        this.emit({ type: 'sfx', sfx: 'splash' });
-        this.burst('#cfefff', 30, 8);
-        s.y = floor + r * 0.6 + 0.8; s.lift = 8; s.pitch = 0.2; s.speed *= 0.6;
-        if (fall > 18) this.hurt(20, '#cfefff');
-      } else if (wall || fall > 13) {
-        this.hurt(clamp(fall * 1.2, 15, 40), '#c9a66b');
-        if (wall) { s.x = this.prev.x; s.z = this.prev.z; s.yaw += Math.PI * 0.75; }
-        s.y = floorAt(s.x, this.prev.y, s.z) + r + 1; s.lift = 9; s.pitch = 0.25; s.speed = this.stats.cruise * 0.7;
+        // Water never hurts: the bird skips off the surface.
+        if (fall > 1) { this.emit({ type: 'sfx', sfx: 'splash' }); this.burst('#cfefff', 30, 8); }
+        s.y = floor + r * 0.6 + 0.3; s.lift = 4; s.pitch = 0.05; s.speed *= 0.75;
+      } else if (wall) {
+        if (s.speed > 12) this.hurt(clamp(s.speed, 15, 35), '#c9a66b');
+        if (this.resting()) return; // respawned in a nest
+        s.x = this.prev.x; s.z = this.prev.z; s.yaw += Math.PI * 0.75;
+        s.y = Math.max(s.y, this.prev.y); s.speed *= 0.6; s.lift = 4;
       } else {
-        s.y = floor + r * 0.6; s.speed = 0; s.pitch = 0; s.roll = 0; s.lift = 0;
+        if (fall > 20) this.hurt(clamp(fall, 15, 35), '#c9a66b');
+        else if (fall > 10) this.emit({ type: 'shake', amount: 0.6 });
+        if (this.resting()) return;
+        s.y = floor + r * 0.6; s.speed = 0; s.pitch = 0; s.roll = 0; s.lift = 0; s.stalled = false; s.hovering = false;
         this.grounded = true;
         this.burst('#c9b37e', 20, 5);
         this.emit({ type: 'toast', text: 'Посадка. Space — взлёт' });
+        return;
       }
     }
 
     const hit = collide(s.x, s.y, s.z, r);
-    if (hit) {
-      if (hit.kind === 'island' && this.prev.y >= hit.y1) {
-        s.y = hit.y1 + r * 0.6;
-      } else {
-        const nx = s.x - hit.x, nz = s.z - hit.z, len = Math.hypot(nx, nz) || 1;
-        this.hurt(hit.kind === 'tree' ? 14 : 22, hit.kind === 'tree' ? '#5fa84a' : '#e6b36a');
-        s.x = hit.x + (nx / len) * (hit.r + r * 0.7);
-        s.z = hit.z + (nz / len) * (hit.r + r * 0.7);
-        s.yaw = Math.atan2(-nx, -nz);
-        s.speed *= 0.6;
-        s.lift = 4;
-      }
-    }
+    if (hit) this.bump(hit, dt);
+    if (this.resting()) return;
 
-    for (let i = 0; i < BALLOON_COUNT; i++) {
-      const p = balloonPosition(i, this.time);
-      if (Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z) < 6 + r) {
-        this.hurt(18, '#ff8a65');
-        s.yaw += Math.PI * 0.8;
-        s.x += forward(s.yaw, 0).x * 2; s.z += forward(s.yaw, 0).z * 2;
+    if (this.landCooldown === 0) {
+      for (let i = 0; i < BALLOON_COUNT; i++) {
+        const p = balloonPosition(i, this.time);
+        const envelope = Math.hypot(p.x - s.x, (p.y - s.y) * 0.85, p.z - s.z) < 5.4 + r;
+        const basket = Math.hypot(p.x - s.x, p.y - 8 - s.y, p.z - s.z) < 2.2 + r;
+        if (envelope || basket) { this.landOnBalloon(i); return; }
       }
     }
     for (const c of CLOUD_TRAPS) {
@@ -352,6 +455,49 @@ export class Game {
         if (this.rand() < dt * 2) { this.emit({ type: 'shake', amount: 0.4 }); this.emit({ type: 'toast', text: 'Грозовая туча!' }); }
       }
     }
+  }
+
+  private bump(hit: Collider, dt: number) {
+    const s = this.s, r = this.stats.radius * 0.6;
+    if (hit.kind === 'perch') {
+      if (this.landCooldown === 0 && hit.perch !== undefined) this.landOnPerch(hit.perch);
+      return;
+    }
+    if (hit.island && this.prev.y <= hit.y0) { // from underneath: stay below instead of jumping to the rim
+      s.y = hit.y0 - r - 0.1; s.lift = Math.min(0, s.lift); s.pitch = Math.min(0, s.pitch);
+      return;
+    }
+    if (hit.kind !== 'soft' && this.prev.y >= hit.y1) { // from above: land on it
+      if (hit.kind === 'hazard' && (this.prev.y - s.y) / dt > 20) this.hurt(20, '#e6b36a');
+      if (this.resting()) return;
+      s.y = hit.y1 + r;
+      s.speed = s.pitch = s.roll = s.lift = 0;
+      s.stalled = s.hovering = false;
+      this.grounded = true;
+      this.emit({ type: 'sfx', sfx: 'perch' });
+      return;
+    }
+    const nx = s.x - hit.x, nz = s.z - hit.z, len = Math.hypot(nx, nz) || 1;
+    const ux = nx / len, uz = nz / len;
+    const dir = forward(s.yaw, s.pitch);
+    const impact = Math.max(0, -(dir.x * ux + dir.z * uz)) * s.speed;
+    if (hit.kind === 'soft') {
+      // Leaves: brush through the edge, lose some speed, never damage.
+      s.x += ux * 6 * dt; s.z += uz * 6 * dt;
+      s.speed = damp(s.speed, this.stats.cruise * 0.6, 3, dt);
+      if (this.rand() < dt * 12) this.burst('#7ec85a', 4, 4);
+      return;
+    }
+    // Push fully out, then turn the heading along the surface so the bird slides off.
+    s.x = hit.x + ux * (hit.r + r + 0.1);
+    s.z = hit.z + uz * (hit.r + r + 0.1);
+    let tx = -uz, tz = ux;
+    if (tx * dir.x + tz * dir.z < 0) { tx = -tx; tz = -tz; }
+    s.yaw = Math.atan2(-(tx + ux * 0.4), -(tz + uz * 0.4));
+    if (impact > 11) {
+      this.hurt(hit.kind === 'hazard' ? 20 : 14, hit.kind === 'hazard' ? '#e6b36a' : '#f3e3c3');
+      s.speed *= 0.65;
+    } else s.speed *= 0.95;
   }
 
   private updateRings() {
@@ -392,7 +538,7 @@ export class Game {
     const f = this.foe, s = this.s;
     if (!f.active) return;
     f.retreat = Math.max(0, f.retreat - dt);
-    const sheltered = this.perch >= 0 && !f.boss && this.mode !== 'escape';
+    const sheltered = (this.perch >= 0 || this.balloon >= 0) && !f.boss && this.mode !== 'escape';
     const away = f.retreat > 0 || sheltered;
     const dx = s.x - f.x, dy = s.y - f.y, dz = s.z - f.z, dist = Math.hypot(dx, dy, dz) || 1;
     const want = Math.atan2(-dx, -dz) + (away ? Math.PI : 0);
@@ -417,7 +563,7 @@ export class Game {
     const ring = this.rings[v.next];
     if (!ring) return;
     const dx = ring.x - v.x, dy = ring.y - v.y, dz = ring.z - v.z, d = Math.hypot(dx, dy, dz);
-    const step = 16.5 * dt;
+    const step = Math.min(16.5, this.stats.cruise * 0.9) * dt;
     v.yaw = Math.atan2(-dx, -dz);
     if (d <= step) {
       if (++v.next >= this.rings.length) this.finish(false, 'Стриж пришёл первым');
