@@ -56,3 +56,10 @@
     src/scene  3D: мир, птица, камера, предметы
     src/ui     меню, HUD, ввод, сенсорные кнопки
     src/app    страница Next.js
+
+## Windows .exe
+
+    npm install
+    npm run exe        # dist/BirdGame3.exe
+
+Портативный файл: установка не нужна. F11 переключает полный экран. Сборка не подписана.
